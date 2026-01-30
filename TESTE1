@@ -1,0 +1,114 @@
+import streamlit as st
+import pandas as pd
+
+st.set_page_config(page_title="Dashboard de Vendas", layout="wide")
+
+st.title("📊 Dashboard de Vendas (Upload Excel)")
+
+uploaded = st.file_uploader("Faça upload do Excel (.xlsx)", type=["xlsx"])
+
+@st.cache_data
+def load_data(file):
+    # Lê a primeira aba por padrão. Se quiser fixar: sheet_name="Vendas"
+    df = pd.read_excel(file)
+
+    # Padroniza nomes (opcional)
+    df.columns = [c.strip() for c in df.columns]
+
+    # Ajuste aqui se seus nomes forem diferentes
+    required = ["Data", "Pedido", "Valor"]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        raise ValueError(f"Faltam colunas obrigatórias: {missing}")
+
+    df["Data"] = pd.to_datetime(df["Data"], errors="coerce")
+    df = df.dropna(subset=["Data"])
+
+    # Garante numérico
+    df["Valor"] = pd.to_numeric(df["Valor"], errors="coerce").fillna(0)
+
+    if "Quantidade" in df.columns:
+        df["Quantidade"] = pd.to_numeric(df["Quantidade"], errors="coerce").fillna(0)
+
+    return df
+
+if uploaded:
+    try:
+        df = load_data(uploaded)
+    except Exception as e:
+        st.error(f"Erro ao ler o arquivo: {e}")
+        st.stop()
+
+    # Sidebar filtros
+    st.sidebar.header("Filtros")
+
+    min_date, max_date = df["Data"].min().date(), df["Data"].max().date()
+    date_range = st.sidebar.date_input("Período", value=(min_date, max_date), min_value=min_date, max_value=max_date)
+
+    if isinstance(date_range, tuple) and len(date_range) == 2:
+        start, end = date_range
+        mask = (df["Data"].dt.date >= start) & (df["Data"].dt.date <= end)
+        df_f = df.loc[mask].copy()
+    else:
+        df_f = df.copy()
+
+    if "Vendedor" in df_f.columns:
+        vendedores = ["(Todos)"] + sorted(df_f["Vendedor"].dropna().astype(str).unique().tolist())
+        v_sel = st.sidebar.selectbox("Vendedor", vendedores)
+        if v_sel != "(Todos)":
+            df_f = df_f[df_f["Vendedor"].astype(str) == v_sel]
+
+    if "Produto" in df_f.columns:
+        produtos = ["(Todos)"] + sorted(df_f["Produto"].dropna().astype(str).unique().tolist())
+        p_sel = st.sidebar.selectbox("Produto", produtos)
+        if p_sel != "(Todos)":
+            df_f = df_f[df_f["Produto"].astype(str) == p_sel]
+
+    # KPIs
+    faturamento = df_f["Valor"].sum()
+    pedidos = df_f["Pedido"].nunique()
+    ticket_medio = faturamento / pedidos if pedidos else 0
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("💰 Faturamento", f"R$ {faturamento:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+    c2.metric("🧾 Pedidos", f"{pedidos}")
+    c3.metric("🎟️ Ticket médio", f"R$ {ticket_medio:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+
+    st.divider()
+
+    # Série temporal (dia)
+    st.subheader("📈 Evolução de Vendas")
+    by_day = df_f.groupby(df_f["Data"].dt.date, as_index=False)["Valor"].sum()
+    by_day.columns = ["Data", "Valor"]
+    st.line_chart(by_day, x="Data", y="Valor")
+
+    # Top produtos / vendedores
+    colA, colB = st.columns(2)
+
+    with colA:
+        if "Produto" in df_f.columns:
+            st.subheader("🏆 Top Produtos")
+            top_prod = (df_f.groupby("Produto", as_index=False)["Valor"].sum()
+                        .sort_values("Valor", ascending=False)
+                        .head(15))
+            st.bar_chart(top_prod, x="Produto", y="Valor")
+        else:
+            st.info("Coluna 'Produto' não encontrada para ranking.")
+
+    with colB:
+        if "Vendedor" in df_f.columns:
+            st.subheader("👤 Top Vendedores")
+            top_vend = (df_f.groupby("Vendedor", as_index=False)["Valor"].sum()
+                        .sort_values("Valor", ascending=False)
+                        .head(15))
+            st.bar_chart(top_vend, x="Vendedor", y="Valor")
+        else:
+            st.info("Coluna 'Vendedor' não encontrada para ranking.")
+
+    st.divider()
+
+    st.subheader("📄 Base filtrada")
+    st.dataframe(df_f, use_container_width=True)
+
+else:
+    st.info("Envie um arquivo Excel para começar.")
